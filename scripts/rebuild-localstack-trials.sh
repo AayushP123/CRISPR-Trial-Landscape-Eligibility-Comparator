@@ -16,6 +16,7 @@ ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/${ROLE_NAME}"
 TABLE_NAME="TrialCache"
 API_NAME="trial-api-dev"
 STAGE_NAME="dev"
+DYNAMODB_ENDPOINT="${DYNAMODB_ENDPOINT:-http://localhost.localstack.cloud:4566}"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
@@ -71,7 +72,7 @@ upsert_lambda() {
     awsls lambda update-function-configuration \
       --function-name "$function_name" \
       --timeout "$timeout" \
-      --environment "Variables={TRIAL_CACHE_TABLE=${TABLE_NAME},DYNAMODB_ENDPOINT=http://host.docker.internal:4566}" >/dev/null
+      --environment "Variables={TRIAL_CACHE_TABLE=${TABLE_NAME},DYNAMODB_ENDPOINT=${DYNAMODB_ENDPOINT}}" >/dev/null
   else
     echo "Creating Lambda: $function_name"
     awsls lambda create-function \
@@ -81,7 +82,7 @@ upsert_lambda() {
       --handler handler.handler \
       --zip-file "fileb://${dir}/function.zip" \
       --timeout "$timeout" \
-      --environment "Variables={TRIAL_CACHE_TABLE=${TABLE_NAME},DYNAMODB_ENDPOINT=http://host.docker.internal:4566}" >/dev/null
+      --environment "Variables={TRIAL_CACHE_TABLE=${TABLE_NAME},DYNAMODB_ENDPOINT=${DYNAMODB_ENDPOINT}}" >/dev/null
   fi
 }
 
