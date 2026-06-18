@@ -33,6 +33,11 @@ scripts/rebuild-localstack-trials.sh
 Generated Lambda zip files, `node_modules`, API responses, and `.env.local` are
 not committed.
 
+The rebuild script configures Lambda containers to reach LocalStack through
+`http://localhost.localstack.cloud:4566`, which LocalStack makes available to
+containers it creates on macOS and Linux. Set `DYNAMODB_ENDPOINT` before
+running the script if your Docker networking requires a different endpoint.
+
 ## Prerequisites
 
 - Node.js 20 or newer
