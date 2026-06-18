@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getClinicalTrialByNctId } from "@/lib/clinicalTrials";
+import { getClinicalTrialDetailByNctId } from "@/lib/clinicalTrials";
 
 export const dynamic = "force-dynamic";
 
@@ -8,7 +8,7 @@ export async function GET(
   context: { params: Promise<{ nctId: string }> }
 ) {
   const { nctId } = await context.params;
-  const trial = await getClinicalTrialByNctId(nctId);
+  const { trial, source } = await getClinicalTrialDetailByNctId(nctId);
 
   if (!trial) {
     return NextResponse.json(
@@ -19,6 +19,6 @@ export async function GET(
 
   return NextResponse.json({
     trial,
-    source: "ClinicalTrials.gov API v2",
+    source,
   });
 }

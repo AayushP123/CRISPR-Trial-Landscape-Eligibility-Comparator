@@ -5,6 +5,8 @@ import {
 } from "@/lib/geneEditingPresets";
 
 const CLINICAL_TRIALS_API_BASE = "https://clinicaltrials.gov/api/v2";
+const LOCAL_TRIAL_API_BASE =
+  process.env.TRIAL_API_BASE_URL ?? process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
 
 export type TrialFilters = {
   search?: string;
@@ -267,6 +269,169 @@ function getPrimaryEndpoint(outcomesModule: Record<string, unknown>) {
   return asString(primaryOutcome.measure);
 }
 
+function getLocalTrialApiBase() {
+  return LOCAL_TRIAL_API_BASE.trim().replace(/\/$/, "");
+}
+
+function getLocalStackLocation(rawTrial: Record<string, unknown>) {
+  const location = asString(rawTrial.location, "");
+
+  if (location) {
+    return location;
+  }
+
+  const countries = unique(
+    asArray(rawTrial.locations)
+      .map((item) => asString(asRecord(item).country, ""))
+      .filter(Boolean)
+  );
+
+  if (countries.length === 0) {
+    return "Not listed";
+  }
+
+  if (countries.length > 2) {
+    return "International";
+  }
+
+  return countries.join(", ");
+}
+
+function normalizeLocalStackTrial(rawTrial: unknown): Trial {
+  const trial = asRecord(rawTrial);
+  const conditions = stringArray(trial.conditions);
+  const condition = conditions.join(", ") || asString(trial.condition);
+  const criteriaText = asString(trial.eligibilityCriteria, "");
+  const searchText = collectText(trial);
+
+  return {
+    nctId: asString(trial.nctId),
+    title: asString(trial.title),
+    condition,
+    phase: formatPhase(trial.phase),
+    status: formatEnum(trial.status, "Unknown"),
+    sponsor: asString(trial.sponsor),
+    editingMethod: inferEditingMethod(searchText),
+    deliveryMethod: inferDeliveryMethod(searchText),
+    targetGene: inferTargetGene(searchText),
+    location: getLocalStackLocation(trial),
+    minimumAge: asString(trial.minimumAge),
+    maximumAge: asString(trial.maximumAge),
+    lastUpdated: asString(
+      trial.updatedAt,
+      asString(trial.cachedAt, asString(trial.summaryCachedAt))
+    ),
+    inclusion: splitCriteria(criteriaText, "inclusion"),
+    exclusion: splitCriteria(criteriaText, "exclusion"),
+    endpoint: asString(trial.endpoint),
+    studyType: asString(trial.studyType),
+  };
+}
+
+async function getLocalStackTrialByNctId(nctId: string) {
+  const baseUrl = getLocalTrialApiBase();
+
+  if (!baseUrl) {
+    return null;
+  }
+
+  const response = await fetch(`${baseUrl}/trials/${encodeURIComponent(nctId)}`, {
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+  });
+
+  if (response.status === 404) {
+    return null;
+  }
+
+  if (!response.ok) {
+    throw new Error(`LocalStack trial API returned ${response.status}`);
+  }
+
+  const data = asRecord(await response.json());
+  return normalizeLocalStackTrial(data.trial ?? data);
+}
+
+async function searchLocalStackTrials(
+  filters: TrialFilters
+): Promise<TrialsResult | null> {
+  const baseUrl = getLocalTrialApiBase();
+
+  if (!baseUrl) {
+    return null;
+  }
+
+  if (filters.ids && filters.ids.length > 0) {
+    const trials = await Promise.all(
+      filters.ids.map(async (nctId) => getLocalStackTrialByNctId(nctId))
+    );
+    const presentTrials = trials.filter((trial): trial is Trial => Boolean(trial));
+
+    return {
+      trials: presentTrials,
+      allCount: presentTrials.length,
+      totalCount: presentTrials.length,
+      returnedCount: presentTrials.length,
+      nextPageToken: null,
+      source: "LocalStack API Gateway",
+      query: {
+        search: filters.search || null,
+        status: filters.status || null,
+        phase: filters.phase || null,
+        method: filters.method || null,
+        category: filters.category || null,
+        ids: filters.ids,
+      },
+      facets: getFacets(presentTrials),
+    };
+  }
+
+  const pageSize = clampPageSize(filters.pageSize);
+  const searchUrl = new URL(`${baseUrl}/trials`);
+
+  searchUrl.searchParams.set(
+    "search",
+    filters.search?.trim() || getCategoryQuery(filters.category)
+  );
+  searchUrl.searchParams.set("pageSize", String(pageSize));
+
+  const response = await fetch(searchUrl, {
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw new Error(`LocalStack trial API returned ${response.status}`);
+  }
+
+  const data = asRecord(await response.json());
+  const normalizedTrials = asArray(data.trials).map(normalizeLocalStackTrial);
+  let filteredTrials = applyLocalFilters(normalizedTrials, filters);
+
+  if (filters.limit && filters.limit > 0) {
+    filteredTrials = filteredTrials.slice(0, Math.trunc(filters.limit));
+  }
+
+  return {
+    trials: filteredTrials,
+    allCount:
+      typeof data.totalCount === "number" ? data.totalCount : normalizedTrials.length,
+    totalCount: filteredTrials.length,
+    returnedCount: filteredTrials.length,
+    nextPageToken: null,
+    source: "LocalStack API Gateway",
+    query: {
+      search: filters.search || null,
+      status: filters.status || null,
+      phase: filters.phase || null,
+      method: filters.method || null,
+      category: filters.category || null,
+      ids: filters.ids ?? [],
+    },
+    facets: getFacets(normalizedTrials),
+  };
+}
+
 export function normalizeClinicalTrialStudy(rawStudy: unknown): Trial {
   const study = asRecord(rawStudy);
   const protocolSection = asRecord(study.protocolSection);
@@ -423,6 +588,12 @@ function fallbackSearch(filters: TrialFilters, warning: string): TrialsResult {
 
 export async function searchClinicalTrials(filters: TrialFilters): Promise<TrialsResult> {
   try {
+    const localStackResult = await searchLocalStackTrials(filters).catch(() => null);
+
+    if (localStackResult) {
+      return localStackResult;
+    }
+
     if (filters.ids && filters.ids.length > 0) {
       const trials = await Promise.all(
         filters.ids.map(async (nctId) => getClinicalTrialByNctId(nctId))
@@ -507,7 +678,16 @@ export async function searchClinicalTrials(filters: TrialFilters): Promise<Trial
   }
 }
 
-export async function getClinicalTrialByNctId(nctId: string) {
+export async function getClinicalTrialDetailByNctId(nctId: string) {
+  const localStackTrial = await getLocalStackTrialByNctId(nctId).catch(() => null);
+
+  if (localStackTrial) {
+    return {
+      trial: localStackTrial,
+      source: "LocalStack API Gateway",
+    };
+  }
+
   const studyUrl = new URL(`${CLINICAL_TRIALS_API_BASE}/studies/${nctId}`);
   studyUrl.searchParams.set("format", "json");
 
@@ -517,12 +697,23 @@ export async function getClinicalTrialByNctId(nctId: string) {
   });
 
   if (response.status === 404) {
-    return null;
+    return {
+      trial: null,
+      source: "ClinicalTrials.gov API v2",
+    };
   }
 
   if (!response.ok) {
     throw new Error(`ClinicalTrials.gov returned ${response.status}`);
   }
 
-  return normalizeClinicalTrialStudy(await response.json());
+  return {
+    trial: normalizeClinicalTrialStudy(await response.json()),
+    source: "ClinicalTrials.gov API v2",
+  };
+}
+
+export async function getClinicalTrialByNctId(nctId: string) {
+  const detail = await getClinicalTrialDetailByNctId(nctId);
+  return detail.trial;
 }

@@ -1,36 +1,117 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# CRISPR Trial Landscape and Eligibility Comparator
 
-## Getting Started
+A Next.js clinical-trial explorer backed by a local AWS-style serverless stack.
+The application searches ClinicalTrials.gov, caches trial summaries and details
+in DynamoDB, and exposes the data through API Gateway and Lambda.
 
-First, run the development server:
+## Architecture
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+```text
+Browser
+  -> Next.js API routes
+  -> LocalStack API Gateway
+     -> trial-search-dev Lambda
+     -> trial-detail-dev Lambda
+  -> DynamoDB TrialCache
+  -> ClinicalTrials.gov API on a cache miss
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The Next.js API falls back to ClinicalTrials.gov directly when the configured
+LocalStack API is unavailable.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Repository Layout
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```text
+app/                         Next.js pages and API routes
+lib/clinicalTrials.ts        Trial fetching, fallback, and normalization
+lambdas/trial-search/        Search Lambda source and dependencies
+lambdas/trial-detail/        Detail/cache Lambda source and dependencies
+scripts/rebuild-localstack-trials.sh
+                             Local infrastructure rebuild script
+```
 
-## Learn More
+Generated Lambda zip files, `node_modules`, API responses, and `.env.local` are
+not committed.
 
-To learn more about Next.js, take a look at the following resources:
+## Prerequisites
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- Node.js 20 or newer
+- Docker Desktop
+- LocalStack CLI
+- AWS CLI
+- `zip`
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Local Setup
 
-## Deploy on Vercel
+1. Install the frontend dependencies:
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+   ```bash
+   npm install
+   ```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+2. Start Docker Desktop, then start LocalStack:
+
+   ```bash
+   localstack start -d
+   ```
+
+3. Rebuild the complete local AWS stack:
+
+   ```bash
+   npm run localstack:rebuild
+   ```
+
+   The script installs Lambda dependencies, creates deployment zip files, and
+   creates or updates:
+
+   - IAM role `lambda-role`
+   - DynamoDB table `TrialCache`
+   - TTL on the `expiresAt` attribute
+   - Lambda functions `trial-search-dev` and `trial-detail-dev`
+   - API Gateway REST API `trial-api-dev`
+   - `GET /trials`
+   - `GET /trials/{nctId}`
+   - API Gateway stage `dev`
+
+4. Copy the printed `API_BASE_URL` into `.env.local`:
+
+   ```env
+   TRIAL_API_BASE_URL=http://your-api-id.execute-api.localhost.localstack.cloud:4566/dev
+   ```
+
+5. Start Next.js:
+
+   ```bash
+   npm run dev
+   ```
+
+6. Open [http://localhost:3000/search](http://localhost:3000/search).
+
+## API Examples
+
+Replace the value below with the URL printed by the rebuild script:
+
+```bash
+export API_BASE_URL=http://your-api-id.execute-api.localhost.localstack.cloud:4566/dev
+
+curl "$API_BASE_URL/trials?search=sickle&pageSize=5"
+curl "$API_BASE_URL/trials/NCT06351462"
+```
+
+The search Lambda writes summary records to `TrialCache`. The detail Lambda
+returns a cached detail record when available; otherwise it fetches the study
+from ClinicalTrials.gov and caches it for 24 hours.
+
+## LocalStack Persistence
+
+If LocalStack persistence is disabled, its resources disappear when the
+container is recreated. Run `npm run localstack:rebuild` to restore the entire
+stack. If API Gateway receives a new API id, update `.env.local` with the newly
+printed URL and restart the Next.js development server.
+
+## Moving to Real AWS
+
+The Lambda handlers already use normal AWS credentials when
+`DYNAMODB_ENDPOINT` is not configured. A real AWS deployment still needs its
+own infrastructure deployment process, real IAM policies, API Gateway CORS and
+security review, monitoring, and production environment variables.
